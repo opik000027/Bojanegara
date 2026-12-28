@@ -93,6 +93,18 @@
         <input id="regNama" type="text" placeholder="Sesuai KTP" />
       </div>
     </div>
+
+    <div class="row row-2" style="margin-top:10px;">
+      <div>
+        <label>Tempat Lahir</label>
+        <input id="regTempatLahir" type="text" placeholder="Mis. BANJARNEGARA" />
+      </div>
+      <div>
+        <label>Tanggal Lahir</label>
+        <input id="regTglLahir" type="text" placeholder="DD-MM-YYYY (mis. 12-08-1983)" />
+      </div>
+    </div>
+
     <div class="row row-2" style="margin-top:10px;">
       <div>
         <label>Alamat / RT-RW (pembeda nama kembar)</label>
@@ -153,14 +165,15 @@
       return;
     }
     list.forEach(c => {
+      const ttl = [c.tempat_lahir, c.tgl_lahir].filter(Boolean).join(", ");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "item";
-      btn.innerHTML = `<strong>${c.nama}</strong><small>NIK: ${c.nik} &middot; ${c.alamat || "-"} &middot; ${c.status || ""}</small>`;
+      btn.innerHTML = `<strong>${c.nama}</strong><small>NIK: ${c.nik}${ttl ? " &middot; " + ttl : ""} &middot; ${c.alamat || "-"} &middot; ${c.status || ""}</small>`;
       btn.onclick = () => {
         selectedCustomer = c;
         document.getElementById("selectedBox").innerHTML =
-          `<strong>Terpilih: ${c.nama}</strong><br/><small>NIK: ${c.nik} &middot; ${c.alamat || "-"}</small>`;
+          `<strong>Terpilih: ${c.nama}</strong><br/><small>NIK: ${c.nik}${ttl ? " &middot; " + ttl : ""} &middot; ${c.alamat || "-"}</small>`;
       };
       box.appendChild(btn);
     });
@@ -203,6 +216,69 @@
     }
   }
 
+  function parseKtpText(rawText) {
+    const lines = rawText
+      .split(/\r?\n/)
+      .map(l => l.replace(/[|]/g, " ").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+    let nik = "";
+    let nikLineIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const digits = lines[i].replace(/\D/g, "");
+      const m = digits.match(/\d{16}/);
+      if (m) {
+        nik = m[0];
+        nikLineIdx = i;
+        break;
+      }
+    }
+
+    let nama = "";
+    for (let i = 0; i < lines.length; i++) {
+      if (/^nama\b/i.test(lines[i])) {
+        const cleaned = lines[i].replace(/^nama\s*[:\-.;]*\s*/i, "").trim();
+        if (cleaned.length >= 2) {
+          nama = cleaned;
+          break;
+        }
+        if (lines[i + 1]) {
+          nama = lines[i + 1].replace(/^[:\-.;\s]+/, "").trim();
+          break;
+        }
+      }
+    }
+    if (!nama && nikLineIdx >= 0) {
+      for (let i = nikLineIdx + 1; i < Math.min(lines.length, nikLineIdx + 4); i++) {
+        const cand = lines[i].replace(/^[:\-.;\s]+/, "").trim();
+        if (!/tempat|tgl|lahir|jenis|kelamin|gol|darah|alamat|rt|rw|kel|desa|kec|agama|status|pekerjaan|kewarganegaraan/i.test(cand) && /[A-Za-z]{3,}/.test(cand)) {
+          nama = cand;
+          break;
+        }
+      }
+    }
+
+    let tempatLahir = "";
+    let tglLahir = "";
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/tempat.*tgl|lahir/i.test(line) || /\d{2}[-/]\d{2}[-/]\d{4}/.test(line)) {
+        const combined = line.replace(/^tempat\s*\/?\s*tgl\s*lahir\s*[:\-.;]*\s*/i, "") + " " + (lines[i + 1] || "");
+        const dateMatch = combined.match(/(\d{2}[-/]\d{2}[-/]\d{4})/);
+        if (dateMatch) {
+          tglLahir = dateMatch[1].replace(/\//g, "-");
+          const beforeDate = combined.slice(0, dateMatch.index).replace(/[,:\-\s]+$/g, "").trim();
+          const placeMatch = beforeDate.match(/([A-Za-z\s]{2,})$/);
+          if (placeMatch) tempatLahir = placeMatch[1].trim().toUpperCase();
+        }
+        if (tglLahir) break;
+      }
+    }
+
+    nama = nama.replace(/[^A-Za-z\s.'-]/g, " ").replace(/\s+/g, " ").trim().toUpperCase();
+    return { nik, nama, tempatLahir, tglLahir };
+  }
+
   async function runOcr() {
     const file = document.getElementById("ktpFile").files[0];
     if (!file) return alert("Pilih foto KTP dulu.");
@@ -211,20 +287,24 @@
     try {
       if (!window.Tesseract) throw new Error("Modul OCR belum termuat.");
       const { data } = await window.Tesseract.recognize(file, "ind");
-      const text = data.text || "";
-      const nikMatch = text.replace(/\s+/g, "").match(/\d{16}/);
-      if (nikMatch) document.getElementById("regNik").value = nikMatch[0];
-      const namaMatch = text.match(/Nama\s*[:\-]?\s*([^\n\r]+)/i);
-      if (namaMatch) document.getElementById("regNama").value = namaMatch[1].trim();
-      msg.textContent = "Selesai dibaca. Wajib cek ulang NIK & Nama sebelum simpan.";
+      const parsed = parseKtpText(data.text || "");
+      if (parsed.nik) document.getElementById("regNik").value = parsed.nik;
+      if (parsed.nama) document.getElementById("regNama").value = parsed.nama;
+      if (parsed.tempatLahir) document.getElementById("regTempatLahir").value = parsed.tempatLahir;
+      if (parsed.tglLahir) document.getElementById("regTglLahir").value = parsed.tglLahir;
+      msg.textContent = parsed.nama
+        ? "Selesai dibaca. Wajib cek ulang NIK, Nama, Tempat/Tgl Lahir sebelum simpan."
+        : "NIK terbaca, tapi Nama belum jelas. Silakan isi/koreksi manual sebelum simpan.";
     } catch (e) {
-      msg.textContent = "OCR gagal (" + e.message + "). Silakan ketik NIK & Nama manual.";
+      msg.textContent = "OCR gagal (" + e.message + "). Silakan ketik data manual.";
     }
   }
 
   async function submitCustomer() {
     const nik = document.getElementById("regNik").value.replace(/\D/g, "");
     const nama = document.getElementById("regNama").value.trim();
+    const tempat_lahir = document.getElementById("regTempatLahir").value.trim();
+    const tgl_lahir = document.getElementById("regTglLahir").value.trim();
     const alamat = document.getElementById("regAlamat").value.trim();
     const status = document.getElementById("regStatus").value;
     const msg = document.getElementById("regMsg");
@@ -234,10 +314,10 @@
       return;
     }
 
-    const payload = { action: "register", nik, nama, alamat, status };
+    const payload = { action: "register", nik, nama, tempat_lahir, tgl_lahir, alamat, status };
     const cust = getCustomers();
     if (!cust.some(c => c.nik === nik)) {
-      cust.push({ nik, nama, alamat, status });
+      cust.push({ nik, nama, tempat_lahir, tgl_lahir, alamat, status });
       setCustomers(cust);
     }
 
