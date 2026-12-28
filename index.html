@@ -33,7 +33,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>Kasir LPG 3 Kg (Cepat via Nama → NIK)</h1>
+  <h1>Kasir LPG 3 Kg (Cepat via Nama &rarr; NIK)</h1>
 
   <div class="card">
     <div class="row row-2">
@@ -42,22 +42,21 @@
         <input id="apiUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
       </div>
       <div style="display:flex; gap:8px; align-items:flex-end;">
-        <button class="secondary" type="button" onclick="saveApi()">Simpan URL</button>
-        <button class="secondary" type="button" onclick="syncCustomers()">Sync Pelanggan</button>
+        <button id="saveApiBtn" class="secondary" type="button">Simpan URL</button>
+        <button id="syncBtn" class="secondary" type="button">Sync Pelanggan</button>
       </div>
     </div>
     <div id="statusBar" class="msg">Mode siap. Data tersimpan lokal + sinkron ke Sheets.</div>
   </div>
 
   <div class="tabs">
-    <button id="tabTrxBtn" class="active" type="button" onclick="switchTab('trx')">1. Transaksi Cepat</button>
-    <button id="tabRegBtn" class="secondary" type="button" onclick="switchTab('reg')">2. Daftar KTP Baru</button>
+    <button id="tabTrxBtn" class="active" type="button">1. Transaksi Cepat</button>
+    <button id="tabRegBtn" class="secondary" type="button">2. Daftar KTP Baru</button>
   </div>
 
-  <!-- TAB TRANSAKSI -->
   <div id="tabTrx" class="card">
     <label>Cari Nama atau NIK Pelanggan Lama</label>
-    <input id="searchInput" type="text" placeholder="Ketik nama pelanggan..." oninput="renderMatches()" />
+    <input id="searchInput" type="text" placeholder="Ketik nama pelanggan..." />
     <div id="matchList" class="list"></div>
 
     <hr style="border-color:var(--border); margin:14px 0;" />
@@ -73,16 +72,15 @@
         <input id="noteInput" type="text" placeholder="Mis. Tunai / Cek MAP OK" />
       </div>
     </div>
-    <button style="margin-top:12px;" type="button" onclick="submitTrx()">Simpan Transaksi</button>
+    <button id="submitTrxBtn" style="margin-top:12px;" type="button">Simpan Transaksi</button>
     <div id="trxMsg" class="msg"></div>
   </div>
 
-  <!-- TAB DAFTAR KTP -->
   <div id="tabReg" class="card hide">
-    <label>Upload Foto KTP (Otomatis baca teks — tetap cek manual)</label>
+    <label>Upload Foto KTP (Otomatis baca teks &mdash; tetap cek manual)</label>
     <div class="row row-2" style="margin-bottom:10px;">
       <input id="ktpFile" type="file" accept="image/*" capture="environment" />
-      <button class="secondary" type="button" onclick="runOcr()">Baca KTP Otomatis</button>
+      <button id="ocrBtn" class="secondary" type="button">Baca KTP Otomatis</button>
     </div>
 
     <div class="row row-2">
@@ -108,4 +106,188 @@
         </select>
       </div>
     </div>
-    <button style="margin-top:12px
+    <button id="submitCustBtn" style="margin-top:12px;" type="button">Simpan Pelanggan</button>
+    <div id="regMsg" class="msg"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const LS_API = "lpg_api_url";
+  const LS_CUST = "lpg_customers_cache";
+  const LS_QUEUE = "lpg_pending_queue";
+  let selectedCustomer = null;
+
+  const apiInput = document.getElementById("apiUrl");
+  apiInput.value = localStorage.getItem(LS_API) || "";
+
+  function setStatus(t) { document.getElementById("statusBar").textContent = t; }
+  function getCustomers() { try { return JSON.parse(localStorage.getItem(LS_CUST) || "[]"); } catch { return []; } }
+  function setCustomers(arr) { localStorage.setItem(LS_CUST, JSON.stringify(arr)); }
+  function getQueue() { try { return JSON.parse(localStorage.getItem(LS_QUEUE) || "[]"); } catch { return []; } }
+  function setQueue(arr) { localStorage.setItem(LS_QUEUE, JSON.stringify(arr)); }
+
+  function switchTab(tab) {
+    document.getElementById("tabTrx").classList.toggle("hide", tab !== "trx");
+    document.getElementById("tabReg").classList.toggle("hide", tab !== "reg");
+    document.getElementById("tabTrxBtn").className = tab === "trx" ? "active" : "secondary";
+    document.getElementById("tabRegBtn").className = tab === "reg" ? "active" : "secondary";
+  }
+
+  function saveApi() {
+    const val = apiInput.value.trim();
+    localStorage.setItem(LS_API, val);
+    setStatus(val ? "URL Web App disimpan." : "URL dikosongkan.");
+  }
+
+  function renderMatches() {
+    const q = document.getElementById("searchInput").value.trim().toLowerCase();
+    const list = getCustomers()
+      .filter(c => !q || String(c.nama).toLowerCase().includes(q) || String(c.nik).includes(q))
+      .slice(0, 12);
+
+    const box = document.getElementById("matchList");
+    box.innerHTML = "";
+    if (!list.length) {
+      box.innerHTML = "<small style='color:#94a3b8'>Tidak ada pelanggan cocok. Daftar di tab 2 jika baru.</small>";
+      return;
+    }
+    list.forEach(c => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "item";
+      btn.innerHTML = `<strong>${c.nama}</strong><small>NIK: ${c.nik} &middot; ${c.alamat || "-"} &middot; ${c.status || ""}</small>`;
+      btn.onclick = () => {
+        selectedCustomer = c;
+        document.getElementById("selectedBox").innerHTML =
+          `<strong>Terpilih: ${c.nama}</strong><br/><small>NIK: ${c.nik} &middot; ${c.alamat || "-"}</small>`;
+      };
+      box.appendChild(btn);
+    });
+  }
+
+  async function postApi(payload) {
+    const url = localStorage.getItem(LS_API);
+    if (!url) throw new Error("URL Web App belum diisi.");
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  }
+
+  async function syncCustomers() {
+    const url = localStorage.getItem(LS_API);
+    if (!url) return setStatus("Isi URL Web App dulu lalu klik Simpan URL.");
+    try {
+      setStatus("Menyinkronkan data...");
+      const queue = getQueue();
+      const remaining = [];
+      for (const item of queue) {
+        try { await postApi(item); } catch { remaining.push(item); }
+      }
+      setQueue(remaining);
+
+      const res = await fetch(`${url}?action=all`);
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.customers)) {
+        setCustomers(data.customers);
+        renderMatches();
+        setStatus(`Sinkron sukses (${data.customers.length} pelanggan). Antrean tertunda: ${remaining.length}.`);
+      } else {
+        setStatus("Respons tidak sesuai. Cek deployment Apps Script.");
+      }
+    } catch (e) {
+      setStatus("Gagal sinkron (pakai cache lokal): " + e.message);
+    }
+  }
+
+  async function runOcr() {
+    const file = document.getElementById("ktpFile").files[0];
+    if (!file) return alert("Pilih foto KTP dulu.");
+    const msg = document.getElementById("regMsg");
+    msg.textContent = "Membaca foto KTP...";
+    try {
+      if (!window.Tesseract) throw new Error("Modul OCR belum termuat.");
+      const { data } = await window.Tesseract.recognize(file, "ind");
+      const text = data.text || "";
+      const nikMatch = text.replace(/\s+/g, "").match(/\d{16}/);
+      if (nikMatch) document.getElementById("regNik").value = nikMatch[0];
+      const namaMatch = text.match(/Nama\s*[:\-]?\s*([^\n\r]+)/i);
+      if (namaMatch) document.getElementById("regNama").value = namaMatch[1].trim();
+      msg.textContent = "Selesai dibaca. Wajib cek ulang NIK & Nama sebelum simpan.";
+    } catch (e) {
+      msg.textContent = "OCR gagal (" + e.message + "). Silakan ketik NIK & Nama manual.";
+    }
+  }
+
+  async function submitCustomer() {
+    const nik = document.getElementById("regNik").value.replace(/\D/g, "");
+    const nama = document.getElementById("regNama").value.trim();
+    const alamat = document.getElementById("regAlamat").value.trim();
+    const status = document.getElementById("regStatus").value;
+    const msg = document.getElementById("regMsg");
+
+    if (nik.length !== 16 || !nama) {
+      msg.textContent = "NIK harus 16 digit dan Nama wajib diisi.";
+      return;
+    }
+
+    const payload = { action: "register", nik, nama, alamat, status };
+    const cust = getCustomers();
+    if (!cust.some(c => c.nik === nik)) {
+      cust.push({ nik, nama, alamat, status });
+      setCustomers(cust);
+    }
+
+    try {
+      const r = await postApi(payload);
+      msg.textContent = r.ok ? "Pelanggan tersimpan ke Sheets." : (r.error || "Gagal simpan.");
+    } catch {
+      const q = getQueue(); q.push(payload); setQueue(q);
+      msg.textContent = "Offline/CORS: tersimpan di HP/PC dulu, klik Sync Pelanggan saat sinyal aman.";
+    }
+    renderMatches();
+  }
+
+  async function submitTrx() {
+    const msg = document.getElementById("trxMsg");
+    if (!selectedCustomer) {
+      msg.textContent = "Pilih pelanggan dari hasil pencarian dulu.";
+      return;
+    }
+    const qty = Number(document.getElementById("qtyInput").value || 1);
+    const note = document.getElementById("noteInput").value.trim();
+    const payload = {
+      action: "trx",
+      nik: selectedCustomer.nik,
+      nama: selectedCustomer.nama,
+      qty,
+      note
+    };
+    try {
+      const r = await postApi(payload);
+      msg.textContent = r.ok
+        ? `Transaksi ${qty} tabung untuk ${selectedCustomer.nama} tercatat.`
+        : (r.error || "Gagal simpan transaksi.");
+    } catch {
+      const q = getQueue(); q.push(payload); setQueue(q);
+      msg.textContent = "Offline/CORS: transaksi masuk antrean lokal.";
+    }
+  }
+
+  document.getElementById("saveApiBtn").addEventListener("click", saveApi);
+  document.getElementById("syncBtn").addEventListener("click", syncCustomers);
+  document.getElementById("tabTrxBtn").addEventListener("click", () => switchTab("trx"));
+  document.getElementById("tabRegBtn").addEventListener("click", () => switchTab("reg"));
+  document.getElementById("searchInput").addEventListener("input", renderMatches);
+  document.getElementById("ocrBtn").addEventListener("click", runOcr);
+  document.getElementById("submitCustBtn").addEventListener("click", submitCustomer);
+  document.getElementById("submitTrxBtn").addEventListener("click", submitTrx);
+
+  renderMatches();
+})();
+</script>
+</body>
+</html>
